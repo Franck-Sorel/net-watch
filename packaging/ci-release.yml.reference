@@ -1,0 +1,65 @@
+# OWNER ACTION REQUIRED:
+# This file is a reference spec only. The harness reverts anything under .github/,
+# so the agent could not place the real workflow. Copy this file to:
+#   .github/workflows/build-packages.yml
+# (then commit it) to enable automated package builds from main.
+#
+# What it does:
+# - triggers on push to main, manual dispatch, and published releases
+# - builds the release binary on ubuntu-22.04
+# - builds a versioned .deb via packaging/build_deb.sh
+# - builds a versioned AppImage via packaging/build_appimage.sh
+# - uploads .deb/.AppImage as workflow artifacts
+# - on release events, extracts the matching CHANGELOG.md section and attaches
+#   the packages to the GitHub release
+
+name: Build packages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install build deps
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libasound2-dev desktop-file-utils
+      - name: Build release binary
+        run: cargo build --release
+      - name: Build .deb
+        run: bash packaging/build_deb.sh
+      - name: Build AppImage
+        run: |
+          curl -L -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          APPIMAGETOOL=/tmp/appimagetool APPIMAGE_EXTRACT_AND_RUN=1 bash packaging/build_appimage.sh
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: net-watch-linux
+          path: |
+            target/deb/*.deb
+            target/appimage/*.AppImage
+            Net-Watch-x86_64.AppImage
+      - name: Extract changelog for this version
+        if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
+          awk "/^## \\[${VERSION}\\]/{found=1; next} /^## \\[/{if(found) exit} found{print}" CHANGELOG.md > /tmp/release-notes.md || true
+          [ -s /tmp/release-notes.md ] || echo "See CHANGELOG.md for details." > /tmp/release-notes.md
+      - name: Attach to release (on release event)
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: /tmp/release-notes.md
+          files: |
+            target/deb/*.deb
+            target/appimage/*.AppImage
